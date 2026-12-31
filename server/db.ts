@@ -77,6 +77,8 @@ const MIGRATIONS = [
   `,
   // Deleted people keep an empty row with their name, because their leads say who captured them.
   'ALTER TABLE users ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;',
+  // Which contact details were taken from the note instead of the photo.
+  "ALTER TABLE leads ADD COLUMN from_note TEXT NOT NULL DEFAULT '[]';",
 ];
 
 export function openDb(config: Pick<Config, 'dataDir' | 'whisperUrl'>): Db {

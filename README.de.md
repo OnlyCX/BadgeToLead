@@ -2,7 +2,7 @@
 
 # BadgeToLead
 
-Leads auf der Messe erfassen: Namensschild fotografieren oder selbst eintragen, kurz notieren, fertig. BadgeToLead liest Name, Firma und Kontakt vom Foto und ergänzt Branche, Größe und Standort, jeweils mit Quelle oder als „geschätzt“ markiert.
+Leads auf der Messe erfassen: Namensschild fotografieren, einsprechen oder selbst eintragen, kurz notieren, fertig. BadgeToLead liest Name, Firma und Kontakt vom Foto und ergänzt Branche, Größe und Standort, jeweils mit Quelle oder als „geschätzt“ markiert.
 
 [English version](README.md)
 
@@ -65,7 +65,7 @@ Eine andere Domain macht alle Passkeys ungültig. Danach braucht jeder Nutzer ei
 
 Kein Rechtsrat, nur was technisch passiert:
 
-- Fotos gehen an den gewählten KI-Anbieter. Für die Firmenrecherche gehen Firmenname und Domain hinaus. **Notizen gehen nicht an die KI.** Mit Deepgram gehen Sprachaufnahmen an Deepgram, mit Whisper bleiben sie auf dem Server.
+- Fotos gehen an den gewählten KI-Anbieter. Für die Firmenrecherche gehen Firmenname und Domain hinaus. **Eine Notiz geht nur an die KI, wenn sie gebraucht wird:** wenn es kein Foto gibt oder darauf Name oder Firma fehlt. Dann geht die ganze Notiz an den Anbieter, der auch die Fotos liest. Mit Deepgram gehen Sprachaufnahmen an Deepgram, mit Whisper bleiben sie auf dem Server.
 - Mit dem KI-Anbieter, gegebenenfalls Deepgram, und dem Hoster brauchst du einen Vertrag zur Auftragsverarbeitung (AVV).
 - Sag den Leuten, dass du ihre Daten erfasst und wofür.
 - Fotos werden nach 90 Tagen gelöscht (einstellbar), Sprachaufnahmen direkt nach der Umwandlung. Leads bleiben, bis jemand sie löscht.

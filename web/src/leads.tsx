@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { errorText, type Key, type Texts } from './i18n.ts';
 import { preparePhoto, useVoice } from './media.ts';
 import {
   api, attempt, dropDraft, dropQueued, loadDraft, saveDraft, enqueue, flush, getState, type Contact, myQueue, patchLead, say, sync, useStore, useT, type FairEvent, type Fact, type Lead, type Status,
 } from './store.ts';
-import { Action, CameraIcon, DownIcon, Field, go, goInstead, MicIcon } from './ui.tsx';
+import { Action, CameraIcon, DownIcon, Field, go, goInstead, MicIcon, PhotosIcon } from './ui.tsx';
 
 const STATUSES: Status[] = ['new', 'done', 'meet'];
 const TINTS = ['#6B35C9', '#2456B8', '#D9822B', '#1D1629'];
@@ -16,9 +16,9 @@ export const fieldName = (t: Texts, field: { key: string; label: string; builtin
 export function stateText(t: Texts, lead: Lead) {
   if (lead.state === 'queue') return t.st_queue;
   if (lead.state === 'reject') return t.st_reject;
-  if (lead.state === 'read') return t.st_read;
+  if (lead.state === 'read') return lead.unread ? t.st_read : t.st_readNote;
   if (lead.state === 'find') return t.st_find;
-  if (lead.state === 'err') return lead.unread ? t.st_errRead : t.st_err;
+  if (lead.state === 'err') return lead.unread ? t.st_errRead : lead.company ? t.st_err : t.st_errNote;
   if (lead.voice) return lead.voice === 'failed' ? t.st_voiceErr : t.st_voice;
   return '';
 }
@@ -49,7 +49,7 @@ export function useLeads() {
   const leads = useMemo(() => {
     const known = new Set(state.data?.leads.map((lead) => lead.id));
     const waiting = queue.filter((item) => !known.has(item.id)).map((item): Lead => ({
-      id: item.id, eventId: item.eventId, status: 'new', ...(item.contact ?? NOBODY), note: item.note, manual: [], facts: {},
+      id: item.id, eventId: item.eventId, status: 'new', ...(item.contact ?? NOBODY), note: item.note, manual: [], fromNote: [], facts: {},
       state: item.error ? 'reject' : 'queue', error: item.error ?? '', hasPhoto: !!item.photo, unread: !!item.photo, voice: item.audio ? 'pending' : '', by: state.data?.user.name ?? '', capturedAt: item.capturedAt,
     }));
     return [...waiting, ...(state.data?.leads ?? [])].sort((a, b) => b.capturedAt - a.capturedAt);
@@ -155,7 +155,7 @@ export function Capture({ start }: { start: string }) {
   const choose = async (file?: File) => {
     if (!file) return;
     setReading(true);
-    setPhoto(await preparePhoto(file));
+    await attempt(async () => setPhoto(await preparePhoto(file)));
     setReading(false);
   };
 
@@ -174,14 +174,18 @@ export function Capture({ start }: { start: string }) {
 
   const clock = `${Math.floor(voice.seconds / 60)}:${String(voice.seconds % 60).padStart(2, '0')}`;
   const later = voice.mode === 'later';
+  const noted = !!note.trim() || voice.mode !== 'idle';
+  const picked = (event: ChangeEvent<HTMLInputElement>) => { void choose(event.target.files?.[0]); event.target.value = ''; };
   const input = (key: keyof Contact, extra = {}) => <Field label={t[key]} value={contact[key]} maxLength={300} onChange={(event) => setContact((old) => ({ ...old, [key]: event.target.value }))} {...extra} />;
   return <>
     <div className="scroll">
       <label className="shoot">
         {photo ? <img src={preview} alt={t.photoOf} /> : <><CameraIcon />{reading ? '…' : t.takePhoto}<small>{t.takeHint}</small></>}
         {photo && <span className="chip">{t.again}</span>}
-        <input type="file" accept="image/*" capture="environment" aria-label={photo ? t.again : t.takePhoto} onChange={(event) => { void choose(event.target.files?.[0]); event.target.value = ''; }} />
+        <input type="file" accept="image/*" capture="environment" aria-label={photo ? t.again : t.takePhoto} onChange={picked} />
       </label>
+      {/* Without "capture" the phone offers its photo library. The camera app itself has no way to get there. */}
+      <label className="b2 pick"><PhotosIcon />{t.fromLibrary}<input type="file" accept="image/*" onChange={picked} /></label>
       <div className="f"><div className="lb">{t.ev}</div><EventPicker field value={eventId} onChange={setEventId} /></div>
       <div className="f"><label htmlFor="about">{t.about}</label><textarea id="about" className="in" value={note} onChange={(event) => setNote(event.target.value)} /></div>
       {data?.stt && typeof MediaRecorder !== 'undefined' && <>
@@ -193,7 +197,7 @@ export function Capture({ start }: { start: string }) {
       {input('company')}{input('position')}
       {input('email', { type: 'email', autoCapitalize: 'none' })}{input('phone', { type: 'tel' })}
     </div>
-    <div className="foot"><div className="m center">{!online ? t.hintOff : photo ? t.hintOn : typed ? t.hintTyped : t.hintNeed}</div><Action work={save} disabled={(!photo && !typed) || !eventId || reading}>{t.save}</Action></div>
+    <div className="foot"><div className="m center">{!online ? t.hintOff : photo ? t.hintOn : typed ? t.hintTyped : noted ? t.hintNote : t.hintNeed}</div><Action work={save} disabled={(!photo && !typed && !noted) || !eventId || reading}>{t.save}</Action></div>
   </>;
 }
 
@@ -251,23 +255,25 @@ export function LeadFacts({ lead }: { lead: Lead }) {
   const { data } = useStore();
   const fields = data?.fields.filter((field) => field.enabled) ?? [];
   const read = !!(lead.first || lead.last || lead.company || lead.position || lead.email || lead.phone);
+  const heard = (['first', 'last', 'company'] as const).some((key) => lead.fromNote.includes(key) && !lead.manual.includes(key));
   const retry = () => attempt(async () => { await api('POST', `/leads/${lead.id}/retry`); await sync(true); });
   const contact = (key: 'position' | 'email' | 'phone') => {
     const value = lead[key];
     const href = key === 'email' ? `mailto:${encodeURIComponent(value).replace('%40', '@')}` : key === 'phone' ? `tel:${value.replace(/[^\d+]/g, '')}` : '';
     return (
       <Row key={key} name={t[key]} value={value && (href ? <a href={href}>{value}</a> : value)}>
-        {(value || lead.hasPhoto) && <span className={`tag ${value ? '' : 'x'}`}>{!value ? t.none : lead.manual.includes(key) ? t.manual : t.photo}</span>}
+        {(value || lead.hasPhoto) && <span className={`tag ${value ? '' : 'x'}`}>{!value ? t.none : lead.manual.includes(key) ? t.manual : lead.fromNote.includes(key) ? t.note : t.photo}</span>}
       </Row>
     );
   };
   return <>
     {(lead.state === 'read' || lead.state === 'find' || lead.state === 'queue') && <div className="c m busy" role="status">{stateText(t, lead)}</div>}
     {lead.state === 'reject' && <div className="c stack problem"><div>{errorText(t, lead.error)}</div><Action className="b2" work={() => flush(true)}>{t.retry}</Action></div>}
-    {lead.state === 'err' && <div className="c stack problem"><div>{lead.unread ? t.errRead : t.errFind}</div><div className="m">{errorText(t, lead.error)}</div><Action className="b2" work={retry}>{t.retry}</Action></div>}
+    {lead.state === 'err' && <div className="c stack problem"><div>{lead.unread ? t.errRead : lead.company ? t.errFind : t.errNote}</div><div className="m">{errorText(t, lead.error)}</div><Action className="b2" work={retry}>{t.retry}</Action></div>}
     {!isLocal(lead) && lead.voice === 'pending' && <div className="c m busy" role="status">{t.st_voice}</div>}
     {lead.voice === 'failed' && <div className="c stack problem"><div>{t.errVoice}</div><audio controls preload="none" src={`/api/leads/${lead.id}/audio`} /><Action className="b2" work={retry}>{t.retry}</Action></div>}
     <Photo lead={lead} />
+    {heard && <div className="c m">{t.heard}</div>}
     {read && <div className="c rows"><h2>{lead.hasPhoto ? t.contact : t.contactPlain}</h2>{(['position', 'email', 'phone'] as const).map(contact)}</div>}
     {(lead.state === 'ok' || Object.keys(lead.facts).length > 0) && fields.length > 0 && (
       <div className="c rows"><h2>{t.auto}</h2>{fields.map((field) => <Row key={field.key} name={fieldName(t, field)} value={lead.facts[field.key]?.value}><Source fact={lead.facts[field.key]} /></Row>)}</div>

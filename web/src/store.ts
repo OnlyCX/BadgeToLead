@@ -5,7 +5,7 @@ import { errorText, TEXTS, type Lang } from './i18n.ts';
 export type Fact = { value: string; source: 'website' | 'imprint' | 'search' | 'estimated' | 'manual'; url: string };
 export type Status = 'new' | 'done' | 'meet';
 export type Lead = {
-  id: string; eventId: string; status: Status; first: string; last: string; company: string; position: string; email: string; phone: string; note: string; manual: string[];
+  id: string; eventId: string; status: Status; first: string; last: string; company: string; position: string; email: string; phone: string; note: string; manual: string[]; fromNote: string[];
   state: 'queue' | 'reject' | 'read' | 'find' | 'ok' | 'err'; error: string; hasPhoto: boolean; unread: boolean; voice: '' | 'pending' | 'failed'; by: string; capturedAt: number; facts: Record<string, Fact>;
 };
 export type FairEvent = { id: string; name: string; from: string; to: string; archived: boolean };

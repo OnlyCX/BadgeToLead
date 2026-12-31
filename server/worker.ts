@@ -2,10 +2,10 @@ import { readFile, rm } from 'node:fs/promises';
 import type { Context } from './context.ts';
 import { getSetting, tx } from './db.ts';
 import { transcribe, audioType } from './ai/speech.ts';
-import { extract, research } from './ai/tasks.ts';
+import { extract, extractFromNote, research, type Contact } from './ai/tasks.ts';
 import { AiError } from './ai/types.ts';
 import type { Fetcher } from './ai/website.ts';
-import { audioPath, photoPath, startResearch, type LeadRow } from './leads.ts';
+import { addJob, audioPath, needsNote, photoPath, startResearch, type LeadRow } from './leads.ts';
 import { activeLlm, activeStt } from './providers.ts';
 
 type Job = { lead_id: string; kind: 'extract' | 'research' | 'transcribe'; attempts: number; run: number };
@@ -65,29 +65,62 @@ export function startWorker(ctx: Context, options: { retry?: number[]; fetcher?:
       }
       if (finish(job).changes) {
         if (job.kind === 'transcribe') db.prepare('UPDATE leads SET audio_error = ? WHERE id = ?').run(known.code, job.lead_id);
-        else db.prepare("UPDATE leads SET state = 'err', error = ? WHERE id = ?").run(known.code, job.lead_id);
+        else db.prepare("UPDATE leads SET state = 'err', error = ? WHERE id = ? AND state = ?").run(known.code, job.lead_id, job.kind === 'extract' ? 'read' : 'find');
       }
     }
     ctx.bump();
   }
 
+  /** Reads the photo first. Only if that leaves the name or the company open, the note is read too. */
   async function doExtract(job: Job) {
     const before = lead(job.lead_id);
     if (!before) return;
-    if (!before.photo) throw new AiError('no_photo', false);
+    if (!before.photo && !needsNote(before)) throw new AiError('no_photo', false);
     const { llm } = activeLlm(ctx);
-    const contact = await extract(llm, getSetting(db, 'prompt'), await readFile(photoPath(ctx, before.photo)));
+    const prompt = getSetting(db, 'prompt');
+    const photo = !!before.photo && !before.photo_read;
+    if (photo) {
+      const contact = await extract(llm, prompt, await readFile(photoPath(ctx, before.photo!)));
+      if (stopped) return;
+      const current = tx(db, () => {
+        if (!db.prepare('SELECT 1 FROM jobs WHERE lead_id = ? AND kind = ? AND run = ?').get(job.lead_id, job.kind, job.run)) return false;
+        fill(job.lead_id, contact, false);
+        db.prepare('UPDATE leads SET photo_read = 1 WHERE id = ?').run(job.lead_id);
+        return true;
+      });
+      if (!current) return;
+    }
+    // Loaded again: a recording may have become text while the photo was being read.
+    const seen = lead(job.lead_id);
+    if (!seen) return;
+    const contact = needsNote(seen) ? await extractFromNote(llm, prompt, seen.note, seen) : null;
     if (stopped) return;
     const go = tx(db, () => {
       if (!finish(job).changes) return false;
+      const company = lead(job.lead_id)!.company;
+      if (contact) fill(job.lead_id, contact, true);
       const now = lead(job.lead_id)!;
-      const manual = JSON.parse(now.manual) as string[];
-      const pick = (key: 'first' | 'last' | 'company' | 'position' | 'email' | 'phone') => (manual.includes(key) ? now[key] : contact[key]);
-      db.prepare("UPDATE leads SET first = ?, last = ?, company = ?, position = ?, email = ?, phone = ?, site = ?, photo_read = 1, state = 'ok', error = '' WHERE id = ?")
-        .run(pick('first'), pick('last'), pick('company'), pick('position'), pick('email'), pick('phone'), contact.website, now.id);
-      return !!pick('company');
+      // In any other state the company was already known. New details from the photo still help the research.
+      if (now.state !== 'read') return !!now.company && (photo || !company);
+      db.prepare("UPDATE leads SET state = 'ok', error = '' WHERE id = ?").run(now.id);
+      return !!now.company;
     });
     if (go) startResearch(ctx, job.lead_id);
+  }
+
+  /** Values someone typed always win. The note never replaces what was read from the photo. */
+  function fill(id: string, contact: Contact, note: boolean) {
+    const now = lead(id)!;
+    const manual = JSON.parse(now.manual) as string[];
+    const added = new Set(JSON.parse(now.from_note) as string[]);
+    for (const key of ['first', 'last', 'company', 'position', 'email', 'phone'] as const) {
+      if (manual.includes(key) || (note && now[key])) continue;
+      // One half of a name from the photo is not completed with somebody else's from the note.
+      if (note && (key === 'first' || key === 'last') && (now.first || now.last)) continue;
+      db.prepare(`UPDATE leads SET ${key} = ? WHERE id = ?`).run(contact[key], id);
+      if (note && contact[key]) added.add(key);
+    }
+    db.prepare('UPDATE leads SET site = ?, from_note = ? WHERE id = ?').run((note && now.site) || contact.website, JSON.stringify([...added]), id);
   }
 
   async function doResearch(job: Job) {
@@ -95,8 +128,9 @@ export function startWorker(ctx: Context, options: { retry?: number[]; fetcher?:
     if (!before) return;
     const fields = db.prepare('SELECT key, label FROM fields WHERE enabled = 1 ORDER BY position').all() as { key: string; label: string }[];
     const { llm, research: mode } = activeLlm(ctx);
+    const heard = (JSON.parse(before.from_note) as string[]).includes('company') && !(JSON.parse(before.manual) as string[]).includes('company');
     const facts = before.company && fields.length
-      ? await research(llm, mode, getSetting(db, 'prompt'), { company: before.company, email: before.email, website: before.site }, fields, options.fetcher)
+      ? await research(llm, mode, getSetting(db, 'prompt'), { company: before.company, email: before.email, website: before.site, heard }, fields, options.fetcher)
       : {};
     if (stopped) return;
     tx(db, () => {
@@ -118,6 +152,12 @@ export function startWorker(ctx: Context, options: { retry?: number[]; fetcher?:
     const done = tx(db, () => {
       if (!finish(job).changes) return false;
       db.prepare("UPDATE leads SET note = trim(note || ' ' || ?), audio = NULL, audio_error = '' WHERE id = ?").run(text, job.lead_id);
+      const now = lead(job.lead_id)!;
+      // While the photo is unread, its own job looks at the new note afterwards.
+      if (needsNote(now) && !(now.photo && !now.photo_read)) {
+        if (!now.company) db.prepare("UPDATE leads SET state = 'read', error = '' WHERE id = ?").run(now.id);
+        addJob(ctx, now.id, 'extract');
+      }
       return true;
     });
     // The recording is only needed until its text exists.

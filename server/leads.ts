@@ -12,7 +12,7 @@ import { activeStt } from './providers.ts';
 export type LeadRow = {
   id: string; event_id: string; user_id: string; status: string; first: string; last: string; company: string; position: string; email: string; phone: string;
   site: string; note: string; manual: string; state: 'read' | 'find' | 'ok' | 'err'; error: string; photo: string | null; audio: string | null; audio_error: string;
-  research_run: number; photo_read: number; captured_at: number; created_at: number;
+  research_run: number; photo_read: number; from_note: string; captured_at: number; created_at: number;
 };
 type FactRow = { lead_id: string; field_key: string; value: string; source: string; url: string };
 
@@ -32,6 +32,21 @@ export function startResearch(ctx: Context, leadId: string) {
   ctx.db.prepare("DELETE FROM facts WHERE lead_id = ? AND source <> 'manual'").run(leadId);
   ctx.db.prepare("UPDATE leads SET state = 'find', error = '', research_run = research_run + 1 WHERE id = ?").run(leadId);
   addJob(ctx, leadId, 'research');
+}
+
+/** The note only goes to the AI when the photo and the person typing left the name or the company open. */
+export function needsNote(lead: Pick<LeadRow, 'first' | 'last' | 'company' | 'note' | 'manual'>): boolean {
+  const manual = JSON.parse(lead.manual) as string[];
+  const open = (...keys: ('first' | 'last' | 'company')[]) => keys.every((key) => !lead[key] && !manual.includes(key));
+  return !!lead.note.trim() && (open('company') || open('first', 'last'));
+}
+
+/** Repeats the step that failed. */
+export function restart(ctx: Context, lead: LeadRow) {
+  if ((lead.photo && !lead.photo_read) || (!lead.company && needsNote(lead))) {
+    ctx.db.prepare("UPDATE leads SET state = 'read', error = '' WHERE id = ?").run(lead.id);
+    addJob(ctx, lead.id, 'extract');
+  } else if (lead.company) startResearch(ctx, lead.id);
 }
 
 export async function removeFiles(ctx: Context, lead: Pick<LeadRow, 'photo' | 'audio'>) {
@@ -68,7 +83,7 @@ export function leadRoutes(app: FastifyInstance, ctx: Context) {
     }
     return (db.prepare('SELECT l.*, u.name AS by_name FROM leads l JOIN users u ON u.id = l.user_id ORDER BY captured_at DESC').all() as (LeadRow & { by_name: string })[]).map((lead) => ({
       id: lead.id, eventId: lead.event_id, status: lead.status, first: lead.first, last: lead.last, company: lead.company, position: lead.position,
-      email: lead.email, phone: lead.phone, note: lead.note, manual: JSON.parse(lead.manual) as string[], state: lead.state, error: lead.error,
+      email: lead.email, phone: lead.phone, note: lead.note, manual: JSON.parse(lead.manual) as string[], fromNote: JSON.parse(lead.from_note) as string[], state: lead.state, error: lead.error,
       hasPhoto: !!lead.photo, unread: !!lead.photo && !lead.photo_read, voice: lead.audio ? (lead.audio_error ? 'failed' : 'pending') : '', by: lead.by_name, capturedAt: lead.captured_at, facts: facts.get(lead.id) ?? {},
     }));
   }
@@ -103,7 +118,8 @@ export function leadRoutes(app: FastifyInstance, ctx: Context) {
     // Typed in on the phone. It counts as corrected by hand, so reading the photo only fills the gaps.
     const typed = CONTACT.map((key) => (form[key] ?? '').trim().slice(0, 300));
     const manual = CONTACT.filter((_, i) => typed[i]);
-    if (!photo && !manual.length) throw new ApiError(400, 'photo_required');
+    const note = (form.note ?? '').slice(0, 10_000);
+    if (!photo && !manual.length && !note.trim() && !audio) throw new ApiError(400, 'photo_required');
 
     // An event can be archived or deleted while a phone is offline. The lead is kept either way.
     const event = (db.prepare('SELECT id FROM events WHERE id = ?').get(form.eventId ?? '') ??
@@ -118,14 +134,15 @@ export function leadRoutes(app: FastifyInstance, ctx: Context) {
     const audioName = audio ? `${id}.${audio.ext}` : null;
     if (clean) await writeFile(photoPath(ctx, photoName!), clean);
     if (audio) await writeFile(audioPath(ctx, audioName!), audio.data);
+    const read = !!clean || needsNote({ first: typed[0]!, last: typed[1]!, company: typed[2]!, note, manual: JSON.stringify(manual) });
     const created = tx(db, () => {
       if (known()) return false;
       db.prepare('INSERT INTO leads(id, event_id, user_id, note, photo, audio, captured_at, created_at, first, last, company, position, email, phone, manual, state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(id, event.id, request.user.id, (form.note ?? '').slice(0, 10_000), photoName, audioName, capturedAt, now, ...typed, JSON.stringify(manual), clean ? 'read' : 'ok');
+        .run(id, event.id, request.user.id, note, photoName, audioName, capturedAt, now, ...typed, JSON.stringify(manual), read ? 'read' : 'ok');
       return true;
     });
     if (created) {
-      if (clean) addJob(ctx, id, 'extract');
+      if (read) addJob(ctx, id, 'extract');
       else if (manual.includes('company')) startResearch(ctx, id);
       if (audio) addJob(ctx, id, 'transcribe');
       ctx.bump();
@@ -195,12 +212,7 @@ export function leadRoutes(app: FastifyInstance, ctx: Context) {
       db.prepare("UPDATE leads SET audio_error = '' WHERE id = ?").run(lead.id);
       addJob(ctx, lead.id, 'transcribe');
     }
-    if (lead.state === 'err') {
-      if (lead.photo && !lead.photo_read) {
-        db.prepare("UPDATE leads SET state = 'read', error = '' WHERE id = ?").run(lead.id);
-        addJob(ctx, lead.id, 'extract');
-      } else if (lead.company) startResearch(ctx, lead.id);
-    }
+    if (lead.state === 'err') restart(ctx, lead);
     ctx.bump();
     return { ok: true };
   });

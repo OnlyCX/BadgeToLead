@@ -2,7 +2,7 @@
 
 # BadgeToLead
 
-Lead capture for trade fairs: photograph the badge or type it in, add a short note, done. BadgeToLead reads name, company and contact details from the photo and adds industry, size and location, each with its source or marked as "estimated".
+Lead capture for trade fairs: photograph the badge, say who it was or type it in, add a short note, done. BadgeToLead reads name, company and contact details from the photo and adds industry, size and location, each with its source or marked as "estimated".
 
 [Deutsche Version](README.de.md)
 
@@ -65,7 +65,7 @@ Changing the domain invalidates all passkeys. Every user then needs a new link.
 
 Not legal advice, just what happens technically:
 
-- Photos go to the AI provider you choose. Company research sends the company name and domain. **Notes are never sent to the AI.** With Deepgram, recordings go to Deepgram. With Whisper they stay on the server.
+- Photos go to the AI provider you choose. Company research sends the company name and domain. **A note only goes to the AI when it is needed:** when there is no photo, or the photo lacks the name or the company. Then the whole note is sent to the provider that also reads the photos. With Deepgram, recordings go to Deepgram. With Whisper they stay on the server.
 - You need a data processing agreement with the AI provider, the hoster and, if used, Deepgram.
 - Tell people that you record their data and why.
 - Photos are deleted after 90 days (adjustable), recordings right after transcription. Leads stay until someone deletes them.

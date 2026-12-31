@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, getState, say } from './store.ts';
+import { api, ApiError, getState, say } from './store.ts';
 import { TEXTS } from './i18n.ts';
 
 /** Makes the photo smaller on the phone: quicker uploads in a crowded hall and less storage while offline. */
@@ -14,10 +14,11 @@ export async function preparePhoto(file: File): Promise<Blob> {
     bitmap.close();
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.88));
     canvas.width = canvas.height = 0;
-    return blob && blob.size > 0 ? blob : file;
-  } catch {
-    return file;
-  }
+    if (blob && blob.size > 0) return blob;
+  } catch { /* handled below */ }
+  // The server can still read these. Anything else would only fail after the upload, when the badge is gone.
+  if (['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) return file;
+  throw new ApiError('bad_photo');
 }
 
 const MAX_SECONDS = 180;

@@ -11,6 +11,7 @@ export const GearIcon = () => <Icon width={1.7}><path d="M3 6h7M14 6h3M3 14h3M10
 export const KeyIcon = () => <Icon width={1.7}><circle cx="7" cy="7" r="4" /><path d="M10 10l7 7M14 14l2-2" /></Icon>;
 export const MicIcon = () => <Icon width={1.7}><rect x="7.5" y="2.5" width="5" height="9" rx="2.5" /><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.500" /></Icon>;
 export const CameraIcon = () => <Icon size={24}><path d="M3 8.500A1.500 1.500 0 0 1 4.500 7H7l1.700-2.500h6.600L17 7h2.500A1.500 1.500 0 0 1 21 8.500v9a1.500 1.500 0 0 1-1.500 1.500h-15A1.500 1.500 0 0 1 3 17.500z" /><circle cx="12" cy="12.700" r="3.500" /></Icon>;
+export const PhotosIcon = () => <Icon width={1.7}><rect x="2.5" y="3.5" width="15" height="13" rx="2" /><circle cx="7" cy="8" r="1.3" /><path d="M3 14.5l4-3.500 2.500 2 3.500-4 4.500 4.500" /></Icon>;
 export const Logo = ({ size }: { size: number }) => <img src="/icon.svg" width={size} height={size} alt="" />;
 
 declare const __VERSION__: string;

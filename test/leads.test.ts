@@ -343,7 +343,7 @@ test('a lead can be typed in, with or without a photo', async () => {
 
   // Without a company there is nothing to look up. With nothing at all there is no lead.
   assert.equal((await fl.upload(cookie, { id: randomUUID(), eventId, phone: '0221 000' })).status, 201);
-  assert.equal((await fl.upload(cookie, { id: randomUUID(), eventId, note: 'nur Notiz', first: '  ' })).json().error, 'photo_required');
+  assert.equal((await fl.upload(cookie, { id: randomUUID(), eventId, note: ' ', first: '  ' })).json().error, 'photo_required');
   await fl.worker!.idle();
   assert.equal(ai.calls.length, 1);
 
@@ -360,5 +360,95 @@ test('a lead can be typed in, with or without a photo', async () => {
   await fl.worker!.idle();
   lead = await own();
   assert.deepEqual([lead.state, lead.unread, lead.company, lead.email], ['ok', false, 'Meine Firma', CONTACT.email]);
+  await stop();
+});
+
+const EMPTY = { first: '', last: '', company: '', position: '', email: '', phone: '', website: '' };
+const isNote = (call: { body: any }) => JSON.stringify(call.body ?? '').includes('Note: ');
+const answer = (data: object) => ({ json: { id: 'msg_1', type: 'message', role: 'assistant', model: 'x', content: [{ type: 'text', text: JSON.stringify(data) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
+
+test('a spoken note alone is enough: name and company are read from it, the company is researched', async () => {
+  const { ai, fl, cookie, eventId, stop } = await ready();
+  const spoken = 'Max Mustermann von ich glaube Bank 34 war da. Der will einen Termin im März.';
+  ai.state.override = (call) => (call.path.includes('audio') ? { json: { text: spoken } } : isNote(call) ? answer({ ...EMPTY, first: 'Max', last: 'Mustermann', company: 'Bank 34' }) : undefined);
+  assert.equal((await fl.upload(cookie, { id: randomUUID(), eventId }, { audio: Buffer.from('sound') })).status, 201);
+  await fl.worker!.idle();
+  const [lead] = await fl.leads(cookie);
+  assert.deepEqual([lead.first, lead.last, lead.company, lead.note, lead.state, lead.fromNote], ['Max', 'Mustermann', 'Bank 34', spoken, 'ok', ['first', 'last', 'company']]);
+  assert.equal(lead.facts.ind.value, 'Energieversorgung');
+  const research = JSON.stringify(ai.calls.at(-1)!.body);
+  assert.match(research, /Company as noted: .*Bank 34/);
+  for (const secret of ['Mustermann', 'Termin']) assert.ok(!research.includes(secret), secret);
+  assert.ok(!fl.logs.join().includes('Mustermann'));
+  await stop();
+});
+
+test('the note only fills what the photo and the person typing left open', async () => {
+  const { ai, fl, cookie, eventId, stop } = await ready();
+  const note = 'Murat Selvadan von Paketmoor, Durchwahl 0221 11';
+  const said = { ...EMPTY, first: 'Murat', last: 'Selvadan', company: 'Paketmoor', phone: '0221 11' };
+  // The badge shows only a name.
+  ai.state.override = (call) => (isNote(call) ? answer(said) : call.body?.tools ? undefined : answer({ ...EMPTY, first: 'Nele', last: 'Tolvig' }));
+  const id = randomUUID();
+  await fl.upload(cookie, { id, eventId, note }, { photo: await photo() });
+  await fl.worker!.idle();
+  let [lead] = await fl.leads(cookie);
+  assert.deepEqual([lead.first, lead.last, lead.company, lead.phone, lead.state, lead.fromNote], ['Nele', 'Tolvig', 'Paketmoor', '0221 11', 'ok', ['company', 'phone']]);
+  assert.equal(ai.calls.length, 3, 'photo, note, research');
+
+  // Typed by hand: the name is missing, the company stays and is researched once.
+  ai.calls.length = 0;
+  const typed = randomUUID();
+  await fl.upload(cookie, { id: typed, eventId, note, company: 'Meine Firma' });
+  await fl.worker!.idle();
+  lead = (await fl.leads(cookie)).find((entry) => entry.id === typed);
+  assert.deepEqual([lead.last, lead.company, lead.state], ['Selvadan', 'Meine Firma', 'ok']);
+  assert.equal(ai.calls.length, 2, 'note, research');
+
+  // Name and company were typed: the note stays on the server.
+  ai.calls.length = 0;
+  await fl.upload(cookie, { id: randomUUID(), eventId, note, last: 'Brandquist', company: 'Kesselquist' });
+  await fl.worker!.idle();
+  assert.deepEqual([ai.calls.length, ai.calls.some(isNote)], [1, false]);
+  await stop();
+});
+
+test('a recording that becomes text late still completes the lead', async () => {
+  const { ai, fl, cookie, eventId, stop } = await ready();
+  for (const slow of ['audio', 'photo']) {
+    ai.state.override = async (call) => {
+      const audio = call.path.includes('audio');
+      if (audio === (slow === 'audio') && !isNote(call) && !call.body?.tools) await new Promise((resolve) => setTimeout(resolve, 80));
+      if (audio) return { json: { text: 'Das war Max Mustermann von Bank 34.' } };
+      if (isNote(call)) return answer({ ...EMPTY, first: 'Max', last: 'Mustermann', company: 'Bank 34' });
+      return call.body?.tools ? undefined : answer(EMPTY);
+    };
+    ai.calls.length = 0;
+    const id = randomUUID();
+    await fl.upload(cookie, { id, eventId }, { photo: await photo(), audio: Buffer.from('sound') });
+    await fl.worker!.idle();
+    const lead = (await fl.leads(cookie)).find((entry) => entry.id === id);
+    assert.deepEqual([lead.last, lead.company, lead.state, lead.facts.ind?.value], ['Mustermann', 'Bank 34', 'ok', 'Energieversorgung'], slow);
+    assert.equal(ai.calls.length, 4, `${slow}: recording, photo, note, research, each once`);
+  }
+  await stop();
+});
+
+test('a note that could not be read is tried again, by hand and with a new provider', async () => {
+  const { ai, fl, cookie, eventId, stop } = await ready();
+  const down = () => ({ status: 401, json: { error: { message: 'bad key' } } });
+  const up = (call: { body: any }) => (isNote(call) ? answer({ ...EMPTY, last: 'Mustermann', company: 'Bank 34' }) : undefined);
+  for (const again of [(id: string) => fl.call('POST', `/api/leads/${id}/retry`, { cookie }), () => fl.provider(cookie, 'anthropic', { baseUrl: ai.url })]) {
+    ai.state.override = down;
+    const id = randomUUID();
+    await fl.upload(cookie, { id, eventId, note: 'Mustermann, Bank 34' });
+    await fl.worker!.idle();
+    const lead = async () => (await fl.leads(cookie)).find((entry) => entry.id === id);
+    assert.deepEqual([(await lead()).state, (await lead()).error, (await lead()).unread], ['err', 'auth', false]);
+    ai.state.override = up;
+    assert.equal((await again(id)).status, 200);
+    await fl.worker!.idle();
+    assert.deepEqual([(await lead()).state, (await lead()).company], ['ok', 'Bank 34']);
+  }
   await stop();
 });

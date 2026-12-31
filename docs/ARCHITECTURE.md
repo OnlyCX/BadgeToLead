@@ -17,7 +17,7 @@ phone / laptop ── HTTPS ──> Caddy ──> app (Node, SQLite, photos) ─
 
 1. The phone shrinks the photo and stores photo, note and recording in IndexedDB. This always happens first, also online.
 2. The queue uploads while the app is open. The phone creates the lead's ID, so a repeated upload creates no duplicate.
-3. The server queues jobs in SQLite: `extract` (read the photo), `transcribe`, then `research`. They survive restarts and are retried with growing pauses. A lead that cannot be read stays usable and has a "try again" button.
+3. The server queues jobs in SQLite: `extract` (read the photo, and the note if the photo leaves the name or the company open), `transcribe`, then `research`. They survive restarts and are retried with growing pauses. A lead that cannot be read stays usable and has a "try again" button.
 4. Phones and laptops ask `/api/sync` regularly. It answers with the full state only when something changed.
 
 A value someone typed is marked as manual, and the AI never overwrites it.
@@ -39,7 +39,7 @@ The files go into `sites/example/`. Caddy can only read them and gets a certific
 
 - **SQLite instead of a database server:** one process, one file, simple backup. Enough for a team at a fair.
 - **No background upload on iPhones:** iOS does not offer it to web apps. The upload runs when the app is opened or comes back online.
-- **Contact details only from the photo.** Research fills company fields only. Every value has a source link or is marked as estimated.
+- **Contact details only from the photo or the note.** The note is sent to the AI only when the photo does not give a name and a company. What it adds is marked, because dictated names are easily misspelled. Research fills company fields only. Every value has a source link or is marked as estimated.
 - **Two ways of research:** the provider's web search, or BadgeToLead reads the company website and imprint itself, for providers without a search.
 - **Whisper is built from source,** because the official image does not run on Arm servers.
 

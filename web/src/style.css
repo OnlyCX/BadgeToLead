@@ -120,6 +120,9 @@ a.tag { text-decoration: underline; text-underline-offset: 2px; }
 .shoot input { position: absolute; inset: 0; opacity: 0; font-size: 0; cursor: pointer; }
 .shoot img { width: 100%; height: 220px; object-fit: contain; }
 .shoot .chip { position: absolute; right: 12px; bottom: 12px; display: flex; align-items: center; }
+.pick { position: relative; cursor: pointer; }
+.pick:focus-within { outline: 3px solid #2456B8; outline-offset: 2px; }
+.pick input { position: absolute; inset: 0; opacity: 0; font-size: 0; cursor: pointer; }
 .shoot small { font-size: .875rem; font-weight: 400; }
 .photo { display: block; width: 100%; border-radius: 16px; background: var(--photo); overflow: hidden; }
 .photo img { display: block; width: 100%; height: 170px; object-fit: cover; }

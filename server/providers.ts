@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { ApiError, type Context } from './context.ts';
 import { decrypt, encrypt } from './crypto.ts';
 import { tx } from './db.ts';
+import { restart, type LeadRow } from './leads.ts';
 import { anthropic } from './ai/anthropic.ts';
 import { openai } from './ai/openai.ts';
 import { silence, transcribe } from './ai/speech.ts';
@@ -91,13 +92,8 @@ export function providerRoutes(app: FastifyInstance, ctx: Context) {
         .run(next.name, next.base_url, next.model, next.research, next.key_enc, next.active, row.id);
       // Leads that failed only because no working provider was set up get another try.
       if (next.active && row.task === 'llm' && ready(next)) {
-        const waiting = db.prepare("SELECT id, photo, first, last, company FROM leads WHERE state = 'err' AND error IN ('no_provider','auth','model')").all() as { id: string; photo: string | null; first: string; last: string; company: string }[];
-        for (const lead of waiting) {
-          const kind = lead.company || lead.last ? 'research' : 'extract';
-          if (kind === 'extract' && !lead.photo) continue;
-          db.prepare('INSERT OR REPLACE INTO jobs(lead_id, kind, run_at) VALUES(?,?,?)').run(lead.id, kind, Date.now());
-          db.prepare("UPDATE leads SET state = ?, error = '' WHERE id = ?").run(kind === 'extract' ? 'read' : 'find', lead.id);
-        }
+        const waiting = db.prepare("SELECT * FROM leads WHERE state = 'err' AND error IN ('no_provider','auth','model')").all() as LeadRow[];
+        for (const lead of waiting) restart(ctx, lead);
       }
     });
     ctx.bump();
