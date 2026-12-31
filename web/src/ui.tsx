@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, useSyncExternalStore, type InputHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type InputHTMLAttributes, type ReactNode } from 'react';
 import { setLang, useStore, useT } from './store.ts';
 
 const Icon = ({ size = 20, width = 1.8, children }: { size?: number; width?: number; children: ReactNode }) => (
@@ -80,11 +80,61 @@ export function Toast() {
 
 // ---- Addresses inside the app: "#/lead/…" also makes the back button and the back gesture work ----
 
+// The address of a form with unsaved input. However someone leaves it (arrow, back gesture, another lead),
+// the address changes at once, but the form stays on screen until they have decided.
+let unsaved: string | null = null;
+const listeners = new Set<() => void>();
+const changed = () => listeners.forEach((listener) => listener());
+addEventListener('hashchange', changed);
 const subscribe = (listener: () => void) => {
-  addEventListener('hashchange', listener);
-  return () => removeEventListener('hashchange', listener);
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
 };
-export const useRoute = () => useSyncExternalStore(subscribe, () => location.hash.replace(/^#\/?/, '')).split('/').filter(Boolean).map(decodeURIComponent);
+const leaving = () => unsaved !== null && location.hash !== unsaved;
+
+function guard(address: string | null) {
+  unsaved = address;
+  changed();
+}
+
+/** Ends the protection, after saving or deleting. True if the person was already on the way to another page. */
+export function release() {
+  const left = leaving();
+  guard(null);
+  return left;
+}
+
+/** Asks what to do with unsaved input before the form disappears. "save" returns true once everything is safe. */
+export function AskToSave({ active, title, discard, disabled, save }: { active: boolean; title: string; discard: string; disabled?: boolean; save: () => Promise<unknown> }) {
+  const [address] = useState(() => location.hash);
+  useLayoutEffect(() => {
+    if (!active) return;
+    guard(address);
+    return () => guard(null);
+  }, [active, address]);
+  return useSyncExternalStore(subscribe, leaving) ? <Question title={title} discard={discard} disabled={disabled} save={save} /> : null;
+}
+
+function Question({ title, discard, disabled, save }: { title: string; discard: string; disabled?: boolean; save: () => Promise<unknown> }) {
+  const t = useT();
+  const id = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => dialog.current?.showModal(), []);
+  const stay = () => { if (unsaved !== null) location.hash = unsaved; changed(); };
+  return (
+    <dialog ref={dialog} className="ask" aria-labelledby={id} onClose={stay} onClick={(event) => event.target === event.currentTarget && stay()}>
+      <div className="stack">
+        <h2 id={id}>{title}</h2>
+        <p className="m">{t.askSave}</p>
+        <Action disabled={disabled} work={async () => { if (!(await save())) stay(); }}>{t.save}</Action>
+        <button type="button" className="b2" onClick={stay}>{t.keepOn}</button>
+        <button type="button" className="b3" onClick={release}>{discard}</button>
+      </div>
+    </dialog>
+  );
+}
+
+export const useRoute = () => useSyncExternalStore(subscribe, () => (unsaved ?? location.hash).replace(/^#\/?/, '')).split('/').filter(Boolean).map(decodeURIComponent);
 export const go = (path = '') => { location.hash = `/${path}`; };
 /** Replaces the current step, so "back" does not return to a form that is done. */
 export const goInstead = (path = '') => location.replace(`#/${path}`);

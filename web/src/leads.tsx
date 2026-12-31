@@ -4,7 +4,7 @@ import { preparePhoto, useVoice } from './media.ts';
 import {
   api, attempt, dropDraft, dropQueued, loadDraft, saveDraft, enqueue, flush, getState, type Contact, myQueue, patchLead, say, sync, useStore, useT, type FairEvent, type Fact, type Lead, type Status,
 } from './store.ts';
-import { Action, CameraIcon, DownIcon, Field, go, goInstead, MicIcon, PhotosIcon } from './ui.tsx';
+import { Action, AskToSave, CameraIcon, DownIcon, Field, go, goInstead, MicIcon, PhotosIcon, release } from './ui.tsx';
 
 const STATUSES: Status[] = ['new', 'done', 'meet'];
 const TINTS = ['#6B35C9', '#2456B8', '#D9822B', '#1D1629'];
@@ -169,7 +169,8 @@ export function Capture({ start }: { start: string }) {
     });
     const [key, shown] = [eventKey(), localStorage.getItem(eventKey())];
     if (shown !== 'all') localStorage.setItem(key, eventId);
-    goInstead();
+    if (!release()) goInstead();
+    return true;
   });
 
   const clock = `${Math.floor(voice.seconds / 60)}:${String(voice.seconds % 60).padStart(2, '0')}`;
@@ -198,6 +199,7 @@ export function Capture({ start }: { start: string }) {
       {input('email', { type: 'email', autoCapitalize: 'none' })}{input('phone', { type: 'tel' })}
     </div>
     <div className="foot"><div className="m center">{!online ? t.hintOff : photo ? t.hintOn : typed ? t.hintTyped : noted ? t.hintNote : t.hintNeed}</div><Action work={save} disabled={(!photo && !typed && !noted) || !eventId || reading}>{t.save}</Action></div>
+    <AskToSave active={!!photo || typed || noted || reading} title={t.askLead} discard={t.askDelete} disabled={!eventId || reading} save={save} />
   </>;
 }
 
@@ -300,6 +302,7 @@ function DeleteLead({ lead }: { lead: Lead }) {
     await attempt(async () => {
       if (isLocal(lead)) await dropQueued(lead.id);
       else { await api('DELETE', `/leads/${lead.id}`); await sync(true); }
+      release();
       goInstead();
       say(t.deleted);
     });
@@ -320,6 +323,8 @@ export function LeadEdit({ lead, onDone }: { lead: Lead; onDone: () => void }) {
   const change = (key: keyof typeof form) => (value: string) => setForm((old) => ({ ...old, [key]: value }));
   const input = (key: (typeof EDITABLE)[number], extra = {}) => <Field label={t[key as Key]} value={form[key]} maxLength={300} onChange={(event) => change(key)(event.target.value)} {...extra} />;
 
+  const edited = Object.entries(form).some(([key, value]) => value !== start.form[key as 'note']) || Object.entries(facts).some(([key, value]) => value.trim() !== (start.facts[key] ?? ''));
+
   const save = () => attempt(async () => {
     // Only what was really changed is sent. A colleague's or the research's newer values stay.
     const patch: Parameters<typeof patchLead>[1] = {};
@@ -328,8 +333,9 @@ export function LeadEdit({ lead, onDone }: { lead: Lead; onDone: () => void }) {
     const changed = Object.entries(facts).filter(([key, value]) => value.trim() !== (start.facts[key] ?? ''));
     if (changed.length) patch.facts = Object.fromEntries(changed);
     if (Object.keys(patch).length) await patchLead(lead.id, patch);
-    onDone();
+    if (!release()) onDone();
     say(t.saved);
+    return true;
   });
 
   return <>
@@ -341,5 +347,6 @@ export function LeadEdit({ lead, onDone }: { lead: Lead; onDone: () => void }) {
     {fields.length > 0 && <><h2 className="lb">{t.auto}</h2><div className="two">{fields.map((field) => <Field key={field.key} label={fieldName(t, field)} value={facts[field.key] ?? ''} maxLength={300} onChange={(event) => setFacts((old) => ({ ...old, [field.key]: event.target.value }))} />)}</div></>}
     <Action work={save}>{t.save}</Action>
     <DeleteLead lead={lead} />
+    <AskToSave active={edited} title={t.askEdit} discard={t.askDiscard} save={save} />
   </>;
 }
