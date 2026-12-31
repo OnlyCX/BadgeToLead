@@ -129,8 +129,9 @@ a.tag { text-decoration: underline; text-underline-offset: 2px; }
 .photo.big img { height: auto; max-height: 75vh; object-fit: contain; }
 audio { width: 100%; }
 
-.ask { width: min(380px, calc(100vw - 40px)); margin: auto; padding: 0; border: 0; border-radius: 20px; background: #FFF; color: inherit; }
-.ask::backdrop { background: rgba(29, 22, 41, .5); }
+.ask { width: min(380px, calc(100vw - 40px)); margin: auto; padding: 0; border: 0; border-radius: 20px; background: #FFF; color: inherit; box-shadow: 0 0 0 200vmax rgba(29, 22, 41, .5); }
+/* The page is dimmed by the shadow. iPhones copy a coloured backdrop into the status bar and leave it there afterwards. */
+.ask::backdrop { background: none; }
 .ask > div { padding: 22px 20px 12px; }
 .ask h2 { font-size: 1.375rem; line-height: 1.27; }
 
