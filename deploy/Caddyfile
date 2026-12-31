@@ -1,0 +1,17 @@
+{
+	email {$ACME_EMAIL}
+	admin off
+	skip_install_trust
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+	request_body {
+		max_size 32MB
+	}
+	header -Server
+	reverse_proxy app:3000
+}
+
+# Other websites on the same server, see docs/ARCHITECTURE.md. Updates leave that folder alone.
+import /etc/caddy/sites/*.caddy

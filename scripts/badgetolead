@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Server command: badgetolead status | update | backup | restore | admin-link | setup-link | logs | stop | start
+set -euo pipefail
+shopt -s inherit_errexit
+from=$PWD
+cd "$(dirname "$(readlink -f "$0")")/.."
+
+[ "$(id -u)" = 0 ] || { echo "Please run as root: sudo badgetolead ${1:-}" >&2; exit 1; }
+[ -f .env ] || { echo "Not installed yet. Run ./install.sh first." >&2; exit 1; }
+
+cli() { docker compose exec -T app node --disable-warning=ExperimentalWarning server/cli.ts "$@" </dev/null; }
+
+backup() {
+  local target name
+  umask 077
+  target=${1:-$PWD/backups}
+  [[ $target = /* ]] || target=$from/$target
+  mkdir -p "$target"
+  name="$target/badgetolead-$(date +%Y%m%d-%H%M%S).tar.gz"
+  rm -f data/backup.db
+  cli backup >/dev/null || { echo "The database could not be saved. Is BadgeToLead running? Try: badgetolead start" >&2; return 1; }
+  [ -s data/backup.db ] || { echo "The database copy is missing." >&2; return 1; }
+  # The live database files stay out: backup.db is the consistent copy.
+  tar czf "$name.part" --exclude='data/badgetolead.db*' .env data
+  rm -f data/backup.db
+  mv "$name.part" "$name"
+  echo "$name"
+}
+
+case "${1:-help}" in
+  status)
+    docker compose ps
+    echo; echo "https://$(sed -n 's/^DOMAIN=//p' .env)"
+    du -sh data | awk '{print "Data: " $1}'
+    ;;
+  start) docker compose up -d --wait ;;
+  stop) docker compose --profile whisper down ;;
+  logs) docker compose logs --tail=200 -f "${@:2}" ;;
+  setup-link | admin-link) cli "$@" ;;
+  backup) backup "${2:-}" ;;
+  restore)
+    file=${2:?Usage: badgetolead restore <file.tar.gz>}
+    [[ $file = /* ]] || file=$from/$file
+    tar tzf "$file" data/backup.db .env >/dev/null || { echo "This is not a BadgeToLead backup." >&2; exit 1; }
+    echo "This replaces all current leads, photos and users with the state of $(basename "$file")."
+    if [ "${3:-}" != --yes ]; then read -rp "Type 'restore' to continue: " answer </dev/tty; [ "$answer" = restore ] || exit 1; fi
+    work=$(mktemp -d "$PWD/.restore-XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    tar xzf "$file" -C "$work" --no-same-owner
+    mv "$work/data/backup.db" "$work/data/badgetolead.db"
+    chown -R 10001:10001 "$work/data"
+    # Domain and certificate address stay as they are here. The key has to match the restored database.
+    key=$(sed -n 's/^BADGETOLEAD_SECRET_KEY=//p' "$work/.env")
+    [ -n "$key" ] || { echo "The backup contains no key." >&2; exit 1; }
+    docker compose stop app
+    old="data-before-restore-$(date +%Y%m%d-%H%M%S)"
+    mkdir -m 700 "$old"
+    cp -p .env "$old/.env"
+    mv data "$old/data"
+    mv "$work/data" data
+    (umask 077; sed "s|^BADGETOLEAD_SECRET_KEY=.*|BADGETOLEAD_SECRET_KEY=$key|" "$old/.env" >.env.new)
+    mv .env.new .env
+    docker compose up -d --wait
+    echo "Restored. The previous state is in $PWD/$old. Delete it when everything is fine."
+    ;;
+  update)
+    file=$(backup "$PWD/backups/auto")
+    echo "Backup: $file"
+    # Deleted leads and expired photos must not live on in old copies.
+    find backups/auto -name 'badgetolead-*.tar.gz' -mtime +30 -delete
+    if [ -d .git ]; then git pull --ff-only; fi
+    docker compose build --pull
+    docker compose pull --ignore-buildable
+    docker compose up -d --wait
+    # Compose does not notice a changed Caddyfile.
+    docker compose restart caddy
+    docker image prune -f >/dev/null
+    echo "BadgeToLead is up to date."
+    ;;
+  *)
+    cat <<'TEXT'
+badgetolead status              what is running, address, disk use
+badgetolead update              backup, newest version, restart
+badgetolead backup [folder]     leads, photos, users and settings in one file
+badgetolead restore <file>      bring a backup back
+badgetolead admin-link [name]   new one-time link for an admin who lost their passkey
+badgetolead setup-link          new link for the first setup
+badgetolead logs [service]      follow the logs
+badgetolead stop | start
+TEXT
+    ;;
+esac

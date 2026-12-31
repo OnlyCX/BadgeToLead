@@ -1,0 +1,16 @@
+node_modules
+dist
+data
+.env
+.git
+.github
+docs
+test
+deploy
+*.md
+backups
+data-before-restore-*
+.restore-*
+scripts
+install.sh
+sites

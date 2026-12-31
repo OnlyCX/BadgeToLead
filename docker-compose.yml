@@ -1,0 +1,64 @@
+name: badgetolead
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: [/tmp]
+  pids_limit: 200
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  # The only service that can be reached from the internet. Gets and renews the certificate by itself.
+  caddy:
+    <<: *hardened
+    image: caddy:2-alpine
+    cap_add: [NET_BIND_SERVICE]
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DOMAIN: ${DOMAIN:?run install.sh first}
+      ACME_EMAIL: ${ACME_EMAIL:?run install.sh first}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./sites:/etc/caddy/sites:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [web]
+    depends_on: [app]
+
+  app:
+    <<: *hardened
+    build: .
+    image: badgetolead-app
+    init: true
+    environment:
+      BADGETOLEAD_ORIGIN: https://${DOMAIN}
+      BADGETOLEAD_SECRET_KEY: ${BADGETOLEAD_SECRET_KEY:?run install.sh first}
+      BADGETOLEAD_TRUST_PROXY: "1"
+      BADGETOLEAD_WHISPER_URL: ${BADGETOLEAD_WHISPER_URL:-}
+    volumes: ["./data:/data"]
+    networks: [web, speech]
+    stop_grace_period: 20s
+
+  # Speech recognition on this server. Has no access to the internet.
+  whisper:
+    <<: *hardened
+    profiles: [whisper]
+    build: deploy/whisper
+    image: badgetolead-whisper
+    mem_limit: 1500m
+    networks: [speech]
+
+networks:
+  # With IPv6, so that the app sees the visitors' real addresses and can limit them one by one.
+  web:
+    enable_ipv6: true
+  speech:
+    internal: true
+
+volumes:
+  caddy-data:
+  caddy-config:
